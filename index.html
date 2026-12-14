@@ -672,7 +672,7 @@ function updateCamera(dt) {
 const axis = new THREE.Vector3();
 let prev = performance.now(), acc = 0;
 function frame(now) {
-  const dt = Math.min(0.1, (now - prev) / 1000);
+  const dt = Math.min(0.5, (now - prev) / 1000);   // 幀率低時仍照真實時間走
   prev = now;
   if (S.flip) {
     const f = S.flip;
