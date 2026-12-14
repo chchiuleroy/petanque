@@ -30,6 +30,7 @@
   #modal h2 { margin: 2px 0 8px; text-align: center; }
   #modal ul { padding-left: 20px; margin: 8px 0; }
   #modal .row { margin-top: 10px; }
+  #go { background: #7bd88f; border-color: #7bd88f; color: #10271a; font-weight: 700; padding: 10px 44px; }
   #loading { top: 45%; left: 50%; transform: translateX(-50%); }
 </style>
 <script type="importmap">
@@ -445,9 +446,7 @@ function chooseZone(html) {             // 人選區：直接點場地，或按�
 async function setupPhase() {
   S.phase = 'coin';
   S.round++; S.left = [C.BALLS, C.BALLS];
-  S.meshes.forEach(m => scene.remove(m));
-  S.balls = []; S.meshes = [];
-  target.visible = false; measure.forEach(l => l.visible = false); showCell(null);
+  clearField();
   $('bar').classList.add('hidden'); $('coin').classList.remove('hidden');
   hud(); say('猜銅板');
   let auto = false;
@@ -559,15 +558,21 @@ function endRound(s) {
     : `${tag(s.side)} 得 <b>${s.points}</b> 分（${s.count} 顆球${s.bonus ? `＋占靶 ${s.bonus}` : ''}）`;
   say('本局結束（發亮的球有計分）');
   $('coin').classList.remove('hidden');
-  ask(over ? `<h3>🏆 ${tag(s.side)} 以 ${S.points[0]}：${S.points[1]} 獲勝！</h3>` : text, [over ? '再來一場' : '下一局'])
-    .then(() => {
-      if (over) { S.points = [0, 0]; S.round = 0; }
-      setupPhase();
-    });
+  ask(over ? `<h3>🏆 ${tag(s.side)} 以 ${S.points[0]}：${S.points[1]} 獲勝！</h3>` : text, [over ? '回首頁' : '下一局'])
+    .then(over ? menu : setupPhase);
 }
 
-function menu() {
+function clearField() {
+  S.meshes.forEach(m => scene.remove(m));
+  S.balls = []; S.meshes = [];
+  target.visible = false; measure.forEach(l => l.visible = false); showCell(null);
+}
+
+function menu() {                                      // 首頁：比分歸零，按「確定」才開賽
   const m = $('modal');
+  S.phase = 'menu'; S.points = [0, 0]; S.round = 0; S.focus = null;
+  clearField();
+  ['score', 'bar', 'coin'].forEach(id => $(id).classList.add('hidden'));
   m.classList.remove('hidden');
   m.innerHTML = `<h2>擲幣滾球</h2>
   <ul>
@@ -577,19 +582,24 @@ function menu() {
     <li>每方 3 球；沒占到最近的一方繼續投。</li>
     <li>計分：比對手最近球更靠近靶心的球，一顆 1 分；最近球<b>球心在靶圈內</b>再加 ${C.BONUS} 分。總分<b>達到 ${C.WIN} 分</b>就贏得比賽。</li>
   </ul>
+  <div class="row" id="mode">對戰方式
+    <button data-mode="cpu">對電腦</button><button data-mode="pvp">兩人輪流</button></div>
   <div class="row" id="lv">電腦強度
-    <button data-lv="easy">輕鬆</button><button data-lv="normal" class="on">普通</button><button data-lv="hard">高手</button></div>
-  <div class="row"><button id="pvc" class="on">對電腦</button><button id="pvp">兩人輪流</button></div>`;
-  m.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => {
-    S.level = b.dataset.lv;
-    m.querySelectorAll('[data-lv]').forEach(x => x.classList.toggle('on', x === b));
-  });
-  const start = vsCpu => () => {
-    S.vsCpu = vsCpu; m.classList.add('hidden'); $('score').classList.remove('hidden');
-    audio = new (window.AudioContext || window.webkitAudioContext)();
+    <button data-lv="easy">輕鬆</button><button data-lv="normal">普通</button><button data-lv="hard">高手</button></div>
+  <div class="row"><button id="go">確定，開始比賽</button></div>`;
+  // 對戰方式和強度只是「選」，沿用上一場的選擇；只有「確定」會開賽
+  const mark = () => {
+    m.querySelectorAll('[data-mode]').forEach(x => x.classList.toggle('on', (x.dataset.mode === 'cpu') === S.vsCpu));
+    m.querySelectorAll('[data-lv]').forEach(x => x.classList.toggle('on', x.dataset.lv === S.level));
+  };
+  m.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { S.vsCpu = b.dataset.mode === 'cpu'; mark(); });
+  m.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => { S.level = b.dataset.lv; mark(); });
+  mark();
+  $('go').onclick = () => {
+    m.classList.add('hidden'); $('score').classList.remove('hidden');
+    audio ||= new (window.AudioContext || window.webkitAudioContext)();   // 多場比賽共用一個
     setupPhase();
   };
-  $('pvc').onclick = start(true); $('pvp').onclick = start(false);
 }
 
 // ---------- 操作 ----------
