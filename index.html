@@ -1,0 +1,734 @@
+<!doctype html>
+<html lang="zh-Hant">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no">
+<title>擲幣滾球 — 3D 法式滾球</title>
+<style>
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #1d2a33; color: #f4efe2;
+    font: 15px/1.5 "Segoe UI", "Microsoft JhengHei", sans-serif; }
+  canvas { display: block; touch-action: none; }
+  button { font: inherit; color: inherit; background: #ffffff1c; border: 1px solid #ffffff55; border-radius: 8px;
+    padding: 6px 14px; cursor: pointer; }
+  button:hover { background: #ffffff33; }
+  button.on { background: #f4c542; color: #2b2100; border-color: #f4c542; font-weight: 700; }
+  .panel { position: fixed; background: #10181ed9; border-radius: 12px; padding: 10px 14px; }
+  .hidden { display: none !important; }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; align-items: center; }
+  #score { top: 8px; left: 50%; transform: translateX(-50%); text-align: center; width: min(94vw, 440px); }
+  #score b { font-size: 24px; }
+  .red { color: #ff7b6b; } .blue { color: #6fb6ff; }
+  #msg { margin-top: 2px; }
+  #bar { bottom: 8px; left: 50%; transform: translateX(-50%); width: min(96vw, 560px); }
+  #power { height: 8px; background: #ffffff22; border-radius: 4px; overflow: hidden; margin: 8px 0 2px; }
+  #power i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7bd88f, #f4c542, #ff6b57); }
+  #hint { font-size: 13px; opacity: .75; text-align: center; }
+  #coin { bottom: 8px; left: 50%; transform: translateX(-50%); width: min(96vw, 460px); text-align: center; }
+  #coin .row { margin-top: 8px; }
+  #modal { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(94vw, 430px); max-height: 92vh; overflow: auto; }
+  #modal h2 { margin: 2px 0 8px; text-align: center; }
+  #modal ul { padding-left: 20px; margin: 8px 0; }
+  #modal .row { margin-top: 10px; }
+  #loading { top: 45%; left: 50%; transform: translateX(-50%); }
+</style>
+<script type="importmap">
+{ "imports": { "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js" } }
+</script>
+</head>
+<body>
+
+<div id="loading" class="panel">載入 3D 引擎中…（需要網路）</div>
+<div id="score" class="panel hidden">
+  <div><span class="red"><span id="nameR">紅方</span> <b id="ptR">0</b></span> ： <span class="blue"><b id="ptB">0</b> <span id="nameB">藍方</span></span></div>
+  <div id="balls"></div>
+  <div id="msg"></div>
+</div>
+<div id="bar" class="panel hidden">
+  <div class="row" id="lofts">
+    <button data-loft="roll" class="on">滾投</button>
+    <button data-loft="half">半高</button>
+    <button data-loft="high">高拋</button>
+    <span style="width:10px"></span>
+    <button data-view="follow" class="on">跟球</button>
+    <button data-view="aim">投擲位</button>
+    <button data-view="top">俯瞰</button>
+  </div>
+  <div id="power"><i></i></div>
+  <div id="hint">按住畫面往下拉＝力道，左右偏＝方向（彈弓式），放開投出。拉回原點可取消。</div>
+</div>
+<div id="coin" class="panel hidden">
+  <div id="coinText"></div>
+  <div class="row" id="coinBtns"></div>
+</div>
+<div id="modal" class="panel hidden"></div>
+
+<script id="core">
+// 純物理與規則（不碰畫面），test.js 直接抽這一段在 node 裡跑
+const Core = (() => {
+  const R = 0.5;                      // 球半徑（球徑 = 1）
+  const HALF = 10;                    // 界內正方形半邊長（邊長 20 個球徑）
+  const TARGET_R = 1.1 * R;           // 靶位圓：直徑 = 1.1 顆球
+  const BALLS = 3;                    // 每方每局球數
+  const WIN = 15;                     // 總分達到這個數（含）就贏
+  const GRID = 5, CELL = 2 * HALF / GRID;   // 界內分成 5×5＝25 區
+  const YAW_MAX = 1.3;                // 瞄準角上限（弧度）
+  const BONUS = 2;                    // 占靶加分
+  const DT = 1 / 240;
+  const G = 40, ROLL_DECEL = 6, E_BALL = 0.75, E_GROUND = 0.25;
+  const THROW = { x: 0, y: 2, z: HALF + 1.5 };
+  // dmin/dmax：力道 0～1 對應的第一落點距離；grip：落地時水平速度的折損係數
+  const LOFT = {
+    roll: { deg: 8,  dmin: 1.8, dmax: 7,  grip: 0.59 },
+    half: { deg: 30, dmin: 2.0, dmax: 14, grip: 0.6 },
+    high: { deg: 52, dmin: 2.5, dmax: 21, grip: 0.7 },
+  };
+
+  function launch(side, loft, power, yaw) {
+    const L = LOFT[loft], th = L.deg * Math.PI / 180;
+    const d = L.dmin + Math.min(1, Math.max(0, power)) * (L.dmax - L.dmin);
+    const h = THROW.y - R;
+    const v = Math.sqrt(G * d * d / (2 * Math.cos(th) ** 2 * (h + d * Math.tan(th))));
+    const vh = v * Math.cos(th);
+    return { side, x: THROW.x, y: THROW.y, z: THROW.z, vx: vh * Math.sin(yaw), vy: v * Math.sin(th),
+             vz: -vh * Math.cos(yaw), grip: L.grip, out: false, dist: d };
+  }
+
+  const inBounds = b => Math.abs(b.x) <= HALF && Math.abs(b.z) <= HALF;
+
+  // 推進一個時間步；回傳這一步最大的球對球撞擊速度（給音效用）
+  function step(balls, dt = DT) {
+    let hit = 0;
+    for (const b of balls) {
+      if (b.y > R || b.vy !== 0) b.vy -= G * dt;
+      b.x += b.vx * dt; b.y += b.vy * dt; b.z += b.vz * dt;
+      if (b.y <= R) {
+        b.y = R;
+        if (b.vy < -3) {
+          const vh = Math.hypot(b.vx, b.vz);
+          const f = Math.max(0.3, 1 - b.grip * Math.sin(Math.atan2(-b.vy, vh)));
+          b.vx *= f; b.vz *= f; b.vy = -b.vy * E_GROUND;
+        } else b.vy = 0;
+        // 觸地點在界外＝出界（飛越邊線不算，落地或滾過才算）
+        if (!inBounds(b)) b.out = true;
+      }
+      if (b.y === R) {
+        const s = Math.hypot(b.vx, b.vz);
+        if (s > 0) {
+          const ns = Math.max(0, s - ROLL_DECEL * (b.out ? 2.5 : 1) * dt);
+          b.vx *= ns / s; b.vz *= ns / s;
+        }
+      }
+    }
+    for (let i = 0; i < balls.length; i++) for (let j = i + 1; j < balls.length; j++) {
+      const a = balls[i], b = balls[j];
+      if (a.out || b.out) continue;
+      const dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+      const d = Math.hypot(dx, dy, dz);
+      if (d >= 2 * R || d === 0) continue;
+      const nx = dx / d, ny = dy / d, nz = dz / d, push = (2 * R - d) / 2;
+      a.x -= nx * push; a.y -= ny * push; a.z -= nz * push;
+      b.x += nx * push; b.y += ny * push; b.z += nz * push;
+      const rel = (a.vx - b.vx) * nx + (a.vy - b.vy) * ny + (a.vz - b.vz) * nz;
+      if (rel <= 0) continue;
+      const k = (1 + E_BALL) / 2 * rel;
+      a.vx -= k * nx; a.vy -= k * ny; a.vz -= k * nz;
+      b.vx += k * nx; b.vy += k * ny; b.vz += k * nz;
+      a.y = Math.max(R, a.y); b.y = Math.max(R, b.y);
+      hit = Math.max(hit, rel);
+    }
+    return hit;
+  }
+
+  const moving = balls => balls.some(b => b.y > R + 1e-6 || b.vy !== 0 || Math.hypot(b.vx, b.vz) > 0);
+
+  function settle(balls) {
+    for (let i = 0; i < 240 * 20 && moving(balls); i++) step(balls);
+    return balls;
+  }
+
+  const distTo = (b, t) => Math.hypot(b.x - t.x, b.z - t.z);
+  const ranked = (balls, t) => balls.filter(b => !b.out).sort((a, b) => distTo(a, t) - distTo(b, t));
+
+  // 一局得分：最近的一方得分 = 比對手最近球更近的球數；最近球心在靶圈內再加 BONUS
+  function scoreRound(balls, t) {
+    const r = ranked(balls, t);
+    if (!r.length) return { side: null, count: 0, bonus: 0, points: 0, counting: [] };
+    const side = r[0].side;
+    const firstOther = r.findIndex(b => b.side !== side);
+    const counting = r.slice(0, firstOther < 0 ? r.length : firstOther);
+    const bonus = distTo(r[0], t) <= TARGET_R ? BONUS : 0;
+    return { side, count: counting.length, bonus, points: counting.length + bonus, counting };
+  }
+
+  // 法式滾球順序：目前沒占最近的一方投；一方沒球了另一方投完；兩方都沒球回 null
+  function nextThrower(balls, t, left, last) {
+    if (!left[0] && !left[1]) return null;
+    if (!left[0]) return 1;
+    if (!left[1]) return 0;
+    const r = ranked(balls, t);
+    return r.length ? 1 - r[0].side : 1 - last;
+  }
+
+  // 25 區：編號 0～24，由遠到近、由左到右
+  const cellCenter = i => ({ x: -HALF + (i % GRID + 0.5) * CELL, z: -HALF + (Math.floor(i / GRID) + 0.5) * CELL });
+  function cellAt(x, z) {
+    const col = Math.floor((x + HALF) / CELL), row = Math.floor((z + HALF) / CELL);
+    return col >= 0 && col < GRID && row >= 0 && row < GRID ? row * GRID + col : null;
+  }
+  // 骰子比大小：mode 'big' 比大、'small' 比小；回傳贏的一方，平手 null
+  const diceWinner = (red, blue, mode) => red === blue ? null : (red > blue) === (mode === 'big') ? 0 : 1;
+  const matchWon = points => points.some(p => p >= WIN);
+
+  const LEVEL = { easy: { yaw: 0.065, power: 0.11 }, normal: { yaw: 0.032, power: 0.058 }, hard: { yaw: 0.008, power: 0.014 } };
+
+  // 電腦：試投一批候選，挑模擬結果最好的，再依難度加手抖
+  function aiChoose(balls, t, side, level, rng = Math.random) {
+    const aims = [t, ...ranked(balls, t).filter(b => b.side !== side).slice(0, 1)];
+    let best = null;
+    for (const a of aims) {
+      const base = Math.atan2(a.x - THROW.x, THROW.z - a.z);
+      for (const loft of Object.keys(LOFT)) for (let p = 0; p <= 1.0001; p += 0.04) for (const off of [-0.04, 0, 0.04]) {
+        const mine = launch(side, loft, p, base + off);
+        const after = settle([...balls.map(b => ({ ...b })), mine]);
+        const s = scoreRound(after, t);
+        let v = s.side === null ? 0 : (s.side === side ? s.points : -s.points) * 100;
+        const own = ranked(after, t).find(b => b.side === side);
+        v -= own ? distTo(own, t) : 40;
+        v -= mine.out || after[after.length - 1].out ? 5 : 0;
+        if (!best || v > best.v) best = { v, loft, power: p, yaw: base + off };
+      }
+    }
+    const n = () => (rng() + rng() + rng() - 1.5) * 2;   // 約略常態，標準差 1
+    return { loft: best.loft, power: Math.min(1, Math.max(0, best.power + n() * LEVEL[level].power)),
+             yaw: best.yaw + n() * LEVEL[level].yaw };
+  }
+
+  return { R, HALF, TARGET_R, BALLS, WIN, GRID, CELL, YAW_MAX, BONUS, DT, THROW, LOFT, launch, step, moving, settle,
+           distTo, ranked, scoreRound, nextThrower, cellCenter, cellAt, diceWinner, matchWon, aiChoose, inBounds };
+})();
+if (typeof module !== 'undefined') module.exports = Core;
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+const C = Core, $ = id => document.getElementById(id);
+const COLOR = [0xd8493a, 0x2f86d8], CSS = ['red', 'blue'];
+const coinFlipRandom = () => crypto.getRandomValues(new Uint8Array(1))[0] & 1;  // 0=正 1=反
+
+// ---------- 場景 ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.shadowMap.enabled = true;
+renderer.shadowMap.type = THREE.PCFShadowMap;
+document.body.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0x9fc6dd);
+scene.fog = new THREE.Fog(0x9fc6dd, 90, 200);
+const camera = new THREE.PerspectiveCamera(46, 1, 0.1, 300);
+scene.add(new THREE.HemisphereLight(0xfff6e0, 0x55603a, 1.7));
+const sun = new THREE.DirectionalLight(0xffffff, 1.9);
+sun.position.set(9, 20, 7);
+sun.castShadow = true;
+sun.shadow.mapSize.set(2048, 2048);
+Object.assign(sun.shadow.camera, { left: -16, right: 16, top: 16, bottom: -16 });
+scene.add(sun);
+
+function canvasTex(size, draw) {
+  const c = document.createElement('canvas');
+  c.width = c.height = size;
+  draw(c.getContext('2d'), size);
+  const t = new THREE.CanvasTexture(c);
+  t.colorSpace = THREE.SRGBColorSpace;
+  t.anisotropy = 8;
+  return t;
+}
+const gravel = (base, dots) => canvasTex(512, (g, s) => {
+  g.fillStyle = base; g.fillRect(0, 0, s, s);
+  for (let i = 0; i < 9000; i++) {
+    g.fillStyle = dots[i % dots.length];
+    g.fillRect(Math.random() * s, Math.random() * s, 2 + Math.random() * 2, 2 + Math.random() * 2);
+  }
+});
+function plane(w, h, mat, y, x = 0, z = 0) {
+  const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), mat);
+  m.rotation.x = -Math.PI / 2;
+  m.position.set(x, y, z);
+  m.receiveShadow = true;
+  scene.add(m);
+  return m;
+}
+const H = C.HALF;
+const grass = gravel('#56713c', ['#4a6433', '#647f46', '#59763e']);
+grass.wrapS = grass.wrapT = THREE.RepeatWrapping; grass.repeat.set(14, 14);
+plane(200, 200, new THREE.MeshLambertMaterial({ map: grass }), -0.03);
+// 界外區（深色碎石）與界內正方形
+plane(2 * H + 8, 2 * H + 8, new THREE.MeshLambertMaterial({ map: gravel('#7d5a45', ['#6b4b39', '#8f6a52', '#73523e']) }), -0.015);
+plane(2 * H, 2 * H, new THREE.MeshLambertMaterial({ map: gravel('#d3b47e', ['#c2a06a', '#e0c696', '#b8975f']) }), 0);
+const lineMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
+for (const s of [-1, 1]) {
+  plane(2 * H + 0.24, 0.14, lineMat, 0.006, 0, s * H);
+  plane(0.14, 2 * H + 0.24, lineMat, 0.006, s * H, 0);
+}
+for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
+  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 1.2, 12), new THREE.MeshLambertMaterial({ color: 0xd8493a }));
+  post.position.set(sx * H, 0.6, sz * H); post.castShadow = true; scene.add(post);
+}
+const outLabel = canvasTex(256, (g, s) => {
+  g.fillStyle = '#ffffffb0'; g.font = 'bold 66px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText('界外區', s / 2, s / 2);
+});
+const outMat = new THREE.MeshBasicMaterial({ map: outLabel, transparent: true, depthWrite: false });
+for (const [x, z] of [[-6, H + 2], [6, H + 2], [-6, -H - 2], [6, -H - 2]]) plane(4, 4, outMat, 0.004, x, z);
+const circle = new THREE.Mesh(new THREE.TorusGeometry(1, 0.07, 8, 48), lineMat);
+circle.rotation.x = -Math.PI / 2; circle.position.set(C.THROW.x, 0.05, C.THROW.z); scene.add(circle);
+
+// 靶位
+const target = new THREE.Group();
+const fill = new THREE.Mesh(new THREE.CircleGeometry(C.TARGET_R, 48), new THREE.MeshBasicMaterial({ color: 0xffe14d, transparent: true, opacity: 0.6, depthWrite: false }));
+const ring = new THREE.Mesh(new THREE.RingGeometry(C.TARGET_R - 0.09, C.TARGET_R, 48), new THREE.MeshBasicMaterial({ color: 0xc0261a }));
+const dot = new THREE.Mesh(new THREE.CircleGeometry(0.09, 16), ring.material);
+const beacon = new THREE.Mesh(new THREE.CylinderGeometry(0.035, 0.035, 2.6, 8), new THREE.MeshBasicMaterial({ color: 0xffe14d, transparent: true, opacity: 0.55 }));
+for (const [m, y] of [[fill, 0.01], [ring, 0.016], [dot, 0.02]]) { m.rotation.x = -Math.PI / 2; m.position.y = y; target.add(m); }
+beacon.position.y = 1.3; target.add(beacon);
+target.visible = false; scene.add(target);
+
+// 25 區格線與編號
+const gridMat = new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.45, depthWrite: false });
+for (let i = 1; i < C.GRID; i++) {
+  const p = -H + i * C.CELL;
+  plane(2 * H, 0.06, gridMat, 0.004, 0, p);
+  plane(0.06, 2 * H, gridMat, 0.004, p, 0);
+}
+for (let i = 0; i < C.GRID * C.GRID; i++) {
+  const map = canvasTex(128, (g, s) => {
+    g.fillStyle = '#3d2a0c'; g.font = 'bold 74px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+    g.fillText(i + 1, s / 2, s / 2);
+  });
+  const c = C.cellCenter(i);      // 放在格子左上角，避免被靶圈蓋住
+  plane(1.5, 1.5, new THREE.MeshBasicMaterial({ map, transparent: true, opacity: 0.85, depthWrite: false }), 0.005, c.x - 1.2, c.z - 1.2);
+}
+const regionMark = plane(C.CELL, C.CELL, new THREE.MeshBasicMaterial({ color: 0xffe14d, transparent: true, opacity: 0.45, depthWrite: false }), 0.008);
+regionMark.visible = false;
+const showCell = i => {
+  regionMark.visible = i !== null;
+  if (i !== null) { const c = C.cellCenter(i); regionMark.position.set(c.x, 0.008, c.z); }
+};
+
+// 球（刻紋讓滾動看得出來）
+const ballGeo = new THREE.SphereGeometry(C.R, 40, 28);
+const ballMats = COLOR.map((col, side) => new THREE.MeshStandardMaterial({
+  metalness: 0.45, roughness: 0.34,
+  map: canvasTex(256, (g, s) => {
+    g.fillStyle = '#' + col.toString(16).padStart(6, '0'); g.fillRect(0, 0, s, s);
+    g.strokeStyle = '#f2f2f2'; g.lineWidth = 7;
+    for (const y of side ? [s * 0.38, s * 0.5, s * 0.62] : [s * 0.42, s * 0.58]) { g.beginPath(); g.moveTo(0, y); g.lineTo(s, y); g.stroke(); }
+    g.beginPath(); g.moveTo(s * 0.25, 0); g.lineTo(s * 0.25, s); g.stroke();
+  }),
+}));
+function makeMesh(side) {
+  const m = new THREE.Mesh(ballGeo, ballMats[side].clone());
+  m.castShadow = true;
+  scene.add(m);
+  return m;
+}
+
+// 瞄準線、落點圈、量距線
+const lineOf = color => { const l = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color })); l.frustumCulled = false; scene.add(l); return l; };
+const arc = lineOf(0xffffff), measure = COLOR.map(lineOf);
+const landing = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.45, 32), new THREE.MeshBasicMaterial({ color: 0xffffff, side: THREE.DoubleSide }));
+landing.rotation.x = -Math.PI / 2; scene.add(landing);
+const inHand = [makeMesh(0), makeMesh(1)];
+
+// 銅板
+const coin = new THREE.Group(), coinSpin = new THREE.Group();
+const face = txt => new THREE.MeshBasicMaterial({ map: canvasTex(256, (g, s) => {
+  g.fillStyle = '#f4c542'; g.fillRect(0, 0, s, s);
+  g.strokeStyle = '#9c7410'; g.lineWidth = 14; g.beginPath(); g.arc(s / 2, s / 2, s * 0.42, 0, 7); g.stroke();
+  g.fillStyle = '#6b4e00'; g.font = 'bold 130px "Microsoft JhengHei", sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
+  g.fillText(txt, s / 2, s / 2 + 8);
+}) });
+const R_COIN = 1.7;
+coinSpin.add(new THREE.Mesh(new THREE.CylinderGeometry(R_COIN, R_COIN, 0.24, 48, 1, true), new THREE.MeshStandardMaterial({ color: 0xc99a1e, metalness: 0.6, roughness: 0.4 })));
+for (const [txt, s] of [['正', 1], ['反', -1]]) {
+  const f = new THREE.Mesh(new THREE.CircleGeometry(R_COIN, 48), face(txt));
+  f.rotation.x = -s * Math.PI / 2; f.position.y = s * 0.12; coinSpin.add(f);
+}
+coin.add(coinSpin); coin.rotation.x = 0.85; coin.position.set(0, 4, 3); coin.visible = false; scene.add(coin);
+
+// 兩顆骰子（紅、藍）。材質順序 +x -x +y -y +z -z，對面點數相加為 7
+const FACE_VALUES = [2, 5, 1, 6, 3, 4];
+const FACE_NORMALS = [[1, 0, 0], [-1, 0, 0], [0, 1, 0], [0, -1, 0], [0, 0, 1], [0, 0, -1]].map(n => new THREE.Vector3(...n));
+const PIPS = { 1: [4], 2: [0, 8], 3: [0, 4, 8], 4: [0, 2, 6, 8], 5: [0, 2, 4, 6, 8], 6: [0, 2, 3, 5, 6, 8] };
+const dice = COLOR.map((col, side) => {
+  const mats = FACE_VALUES.map(v => new THREE.MeshStandardMaterial({ roughness: 0.4, map: canvasTex(256, (g, s) => {
+    g.fillStyle = '#' + col.toString(16).padStart(6, '0'); g.fillRect(0, 0, s, s);
+    g.fillStyle = '#fff';
+    for (const k of PIPS[v]) { g.beginPath(); g.arc(s * (0.24 + 0.26 * (k % 3)), s * (0.24 + 0.26 * Math.floor(k / 3)), s * 0.085, 0, 7); g.fill(); }
+  }) }));
+  const tilt = new THREE.Group(), cube = new THREE.Mesh(new THREE.BoxGeometry(2.2, 2.2, 2.2), mats);
+  cube.castShadow = true;
+  tilt.add(cube); tilt.rotation.x = 0.55; tilt.position.set(side ? 3 : -3, 3, 3); tilt.visible = false;
+  scene.add(tilt);
+  return { tilt, cube };
+});
+const hideDice = () => dice.forEach(d => d.tilt.visible = false);
+const rollDie = () => {                               // 捨去法，1～6 機率相等
+  let b;
+  do b = crypto.getRandomValues(new Uint8Array(1))[0]; while (b >= 252);
+  return b % 6 + 1;
+};
+
+// ---------- 狀態 ----------
+const S = { phase: 'menu', vsCpu: true, level: 'normal', points: [0, 0], round: 0, balls: [], meshes: [], left: [3, 3],
+            turn: 0, last: 1, tgt: { x: 0, z: 0 }, loft: 'roll', view: 'follow', yaw: 0, power: 0, drag: null, focus: null, flip: null,
+            rolls: null, pickZone: null };
+window.__pq = S;
+const isCpu = side => S.vsCpu && side === 1;
+const who = side => isCpu(side) ? '電腦' : S.vsCpu ? '你' : ['紅方', '藍方'][side];
+const tag = side => `<span class="${CSS[side]}">${who(side)}</span>`;
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+let audio;
+function clack(v) {
+  if (!audio) return;
+  const o = audio.createOscillator(), g = audio.createGain(), t = audio.currentTime;
+  o.type = 'triangle'; o.frequency.value = 1700;
+  g.gain.setValueAtTime(Math.min(0.35, v / 40), t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.09);
+  o.connect(g).connect(audio.destination); o.start(t); o.stop(t + 0.1);
+}
+
+function hud() {
+  $('ptR').textContent = S.points[0]; $('ptB').textContent = S.points[1];
+  $('nameR').textContent = S.vsCpu ? '你（紅）' : '紅方'; $('nameB').textContent = S.vsCpu ? '電腦（藍）' : '藍方';
+  $('balls').innerHTML = `第 ${S.round} 局　剩球 <span class="red">${'●'.repeat(S.left[0])}${'○'.repeat(C.BALLS - S.left[0])}</span> / <span class="blue">${'●'.repeat(S.left[1])}${'○'.repeat(C.BALLS - S.left[1])}</span>`;
+}
+const say = html => { $('msg').innerHTML = html; };
+
+function ask(html, options) {          // 顯示按鈕，回傳被按的索引
+  return new Promise(resolve => {
+    $('coinText').innerHTML = html;
+    $('coinBtns').replaceChildren(...options.map((label, i) => {
+      const b = document.createElement('button');
+      b.textContent = label; b.onclick = () => { $('coinBtns').replaceChildren(); resolve(i); };
+      return b;
+    }));
+  });
+}
+function tossCoin(result) {
+  return new Promise(done => { coin.visible = true; S.flip = { t: 0, dur: 1.1, to: Math.PI * 8 + result * Math.PI, done }; });
+}
+function throwDice(values) {
+  return new Promise(done => {
+    const up = new THREE.Vector3(0, 1, 0);
+    S.rolls = { t: 0, dur: 1.2, done, items: values.map((v, side) => {
+      dice[side].tilt.visible = true;
+      return {
+        cube: dice[side].cube,
+        end: new THREE.Quaternion().setFromUnitVectors(FACE_NORMALS[FACE_VALUES.indexOf(v)], up),
+        axis: new THREE.Vector3(Math.random() - 0.5, Math.random() - 0.5, Math.random() - 0.5).normalize(),
+      };
+    }) };
+  });
+}
+function chooseZone(html) {             // 人選區：直接點場地，或按隨機
+  return new Promise(resolve => {
+    const finish = i => { S.pickZone = null; $('coinBtns').replaceChildren(); resolve(i); };
+    S.phase = 'pick';
+    S.pickZone = finish;
+    ask(html, ['隨機一區']).then(() => finish(Math.floor(Math.random() * C.GRID * C.GRID)));
+  });
+}
+
+// ---------- 流程 ----------
+// 猜銅板 → 猜對的一方決定比大或比小 → 兩邊擲骰 → 贏家從 25 區挑一區放靶
+async function setupPhase() {
+  S.phase = 'coin';
+  S.round++; S.left = [C.BALLS, C.BALLS];
+  S.meshes.forEach(m => scene.remove(m));
+  S.balls = []; S.meshes = [];
+  target.visible = false; measure.forEach(l => l.visible = false); showCell(null);
+  $('bar').classList.add('hidden'); $('coin').classList.remove('hidden');
+  hud(); say('猜銅板');
+  let auto = false;
+
+  const guesser = S.round % 2 ? 0 : 1;            // 猜銅板的人每局輪流
+  let guess = coinFlipRandom();
+  if (!isCpu(guesser)) {
+    const pick = await ask(`${tag(guesser)} 猜銅板：`, ['正面', '反面', '全部自動']);
+    if (pick === 2) auto = true; else guess = pick;
+  }
+  const result = coinFlipRandom();
+  $('coinText').innerHTML = `${tag(guesser)} 猜「${'正反'[guess]}」…`;
+  await tossCoin(result);
+  const caller = guess === result ? guesser : 1 - guesser;
+  const coinText = `開出「<b>${'正反'[result]}</b>」，${guess === result ? '猜中' : '沒中'}！`;
+
+  const MODES = ['big', 'small'], MODE_NAMES = ['比大', '比小'];
+  let m = coinFlipRandom();
+  if (!auto && !isCpu(caller)) m = await ask(`${coinText}<br>${tag(caller)} 決定骰子規則：`, MODE_NAMES);
+  else {
+    $('coinText').innerHTML = `${coinText}<br>${tag(caller)} 決定 <b>${MODE_NAMES[m]}</b>`;
+    await sleep(auto ? 500 : 1300);
+  }
+  coin.visible = false;
+
+  say(`本局骰子<b>${MODE_NAMES[m]}</b>`);
+  let winner = null;
+  while (winner === null) {
+    if (!auto && !S.vsCpu) await ask(`${MODE_NAMES[m]}！兩方一起擲骰子`, ['擲骰子']);
+    else if (!auto) await ask(`${MODE_NAMES[m]}！`, ['擲骰子']);
+    const values = [rollDie(), rollDie()];
+    $('coinText').innerHTML = '擲骰中…';
+    await throwDice(values);
+    winner = C.diceWinner(values[0], values[1], MODES[m]);
+    $('coinText').innerHTML = `<span class="red">${values[0]}</span> 比 <span class="blue">${values[1]}</span>：`
+      + (winner === null ? '平手，重擲' : `${tag(winner)} 贏`);
+    await sleep(auto ? 800 : 1500);
+  }
+  hideDice();
+
+  let zone = Math.floor(Math.random() * C.GRID * C.GRID);
+  if (!auto && !isCpu(winner)) zone = await chooseZone(`${tag(winner)} 贏了！<b>點場上任一區</b>放靶位（1～25）`);
+  else {
+    S.phase = 'pick';
+    $('coinText').innerHTML = `${tag(winner)} 把靶位放在第 <b>${zone + 1}</b> 區`;
+  }
+  showCell(zone);
+  S.tgt = C.cellCenter(zone);
+  target.position.set(S.tgt.x, 0, S.tgt.z); target.visible = true;
+  $('coinText').innerHTML = `靶位：第 <b>${zone + 1}</b> 區`;
+  await sleep(auto ? 700 : 1200);
+  showCell(null);
+  $('coin').classList.add('hidden');
+  if (S.round === 1) S.turn = coinFlipRandom();
+  beginTurn();
+}
+
+async function beginTurn() {
+  S.phase = 'aim'; S.yaw = Math.atan2(S.tgt.x - C.THROW.x, C.THROW.z - S.tgt.z); S.power = 0; S.drag = null; S.focus = null;
+  hud();
+  say(`${tag(S.turn)} 投球${isCpu(S.turn) ? '（思考中…）' : ''}`);
+  $('bar').classList.remove('hidden');
+  if (!isCpu(S.turn)) return;
+  const side = S.turn;
+  await sleep(500);
+  const c = C.aiChoose(S.balls, S.tgt, side, S.level);
+  setLoft(c.loft); S.yaw = c.yaw; S.power = c.power;
+  await sleep(700);
+  throwBall();
+}
+
+function throwBall() {
+  if (S.phase !== 'aim') return;
+  const b = C.launch(S.turn, S.loft, S.power, S.yaw);
+  S.balls.push(b); S.meshes.push(makeMesh(S.turn));
+  S.left[S.turn]--; S.last = S.turn; S.focus = b; S.phase = 'rolling';
+  S.meshes.at(-1).position.set(b.x, b.y, b.z);
+  hud(); say(`${tag(S.turn)} 出手！`);
+}
+
+async function afterThrow() {
+  S.phase = 'wait';
+  const mine = S.focus, r = C.ranked(S.balls, S.tgt), s = C.scoreRound(S.balls, S.tgt);
+  measure.forEach((l, side) => {
+    const near = r.find(b => b.side === side);
+    l.visible = !!near;
+    if (near) l.geometry.setFromPoints([new THREE.Vector3(S.tgt.x, 0.06, S.tgt.z), new THREE.Vector3(near.x, 0.06, near.z)]);
+  });
+  const lead = s.side === null ? '場上沒有界內球'
+    : `${tag(s.side)} 領先（距靶心 ${C.distTo(r[0], S.tgt).toFixed(2)} 球徑${s.bonus ? '，<b>占靶！</b>' : ''}）`;
+  say((mine.out ? '出界！' : '') + lead);
+  const next = C.nextThrower(S.balls, S.tgt, S.left, S.last);
+  await sleep(1400);
+  if (next !== null) { S.turn = next; return beginTurn(); }
+  endRound(s);
+}
+
+function endRound(s) {
+  S.phase = 'end';
+  $('bar').classList.add('hidden');
+  if (s.side !== null) {
+    S.points[s.side] += s.points;
+    S.turn = s.side;                                   // 贏家下一局先投
+    s.counting.forEach(b => S.meshes[S.balls.indexOf(b)].material.emissive.set(0x4a3a00));
+  }
+  hud();
+  const over = C.matchWon(S.points);
+  const text = s.side === null ? '兩邊都沒有界內球，本局無人得分'
+    : `${tag(s.side)} 得 <b>${s.points}</b> 分（${s.count} 顆球${s.bonus ? `＋占靶 ${s.bonus}` : ''}）`;
+  say('本局結束（發亮的球有計分）');
+  $('coin').classList.remove('hidden');
+  ask(over ? `<h3>🏆 ${tag(s.side)} 以 ${S.points[0]}：${S.points[1]} 獲勝！</h3>` : text, [over ? '再來一場' : '下一局'])
+    .then(() => {
+      if (over) { S.points = [0, 0]; S.round = 0; }
+      setupPhase();
+    });
+}
+
+function menu() {
+  const m = $('modal');
+  m.classList.remove('hidden');
+  m.innerHTML = `<h2>擲幣滾球</h2>
+  <ul>
+    <li><b>定靶位</b>：猜銅板，猜中的一方（猜錯就換對手）決定骰子「比大」或「比小」；擲骰贏的人從 <b>25 區</b>挑一區放靶。</li>
+    <li>靶位是圓形，直徑只有 <b>1.1 顆球</b>。裡面的球可以被撞出去。</li>
+    <li>界內是正方形；球<b>觸地在線外</b>就出界，不計分。</li>
+    <li>每方 3 球；沒占到最近的一方繼續投。</li>
+    <li>計分：比對手最近球更靠近靶心的球，一顆 1 分；最近球<b>球心在靶圈內</b>再加 ${C.BONUS} 分。總分<b>達到 ${C.WIN} 分</b>就贏得比賽。</li>
+  </ul>
+  <div class="row" id="lv">電腦強度
+    <button data-lv="easy">輕鬆</button><button data-lv="normal" class="on">普通</button><button data-lv="hard">高手</button></div>
+  <div class="row"><button id="pvc" class="on">對電腦</button><button id="pvp">兩人輪流</button></div>`;
+  m.querySelectorAll('[data-lv]').forEach(b => b.onclick = () => {
+    S.level = b.dataset.lv;
+    m.querySelectorAll('[data-lv]').forEach(x => x.classList.toggle('on', x === b));
+  });
+  const start = vsCpu => () => {
+    S.vsCpu = vsCpu; m.classList.add('hidden'); $('score').classList.remove('hidden');
+    audio = new (window.AudioContext || window.webkitAudioContext)();
+    setupPhase();
+  };
+  $('pvc').onclick = start(true); $('pvp').onclick = start(false);
+}
+
+// ---------- 操作 ----------
+function setLoft(k) {
+  S.loft = k;
+  document.querySelectorAll('[data-loft]').forEach(b => b.classList.toggle('on', b.dataset.loft === k));
+}
+const humanAiming = () => S.phase === 'aim' && !isCpu(S.turn);
+document.querySelectorAll('[data-loft]').forEach(b => b.onclick = () => { if (humanAiming()) setLoft(b.dataset.loft); b.blur(); });
+document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
+  S.view = b.dataset.view; b.blur();
+  document.querySelectorAll('[data-view]').forEach(x => x.classList.toggle('on', x === b));
+});
+const cv = renderer.domElement;
+const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hitPoint = new THREE.Vector3();
+function zoneUnder(e) {
+  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
+  raycaster.setFromCamera(ndc, camera);
+  return raycaster.ray.intersectPlane(ground, hitPoint) ? C.cellAt(hitPoint.x, hitPoint.z) : null;
+}
+cv.addEventListener('pointerdown', e => {
+  if (S.pickZone) { const i = zoneUnder(e); if (i !== null) S.pickZone(i); return; }
+  if (!humanAiming() || S.drag) return;           // 只認第一根手指
+  S.drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
+  cv.setPointerCapture(e.pointerId);
+});
+cv.addEventListener('pointermove', e => {
+  if (S.pickZone) { showCell(zoneUnder(e)); return; }
+  if (S.drag?.id !== e.pointerId || !humanAiming()) return;
+  const dx = e.clientX - S.drag.x, dy = e.clientY - S.drag.y;
+  S.power = dy > 0 ? Math.min(1, Math.hypot(dx, dy) / Math.min(innerHeight * 0.3, 260)) : 0;
+  if (dy > 0) S.yaw = Math.max(-C.YAW_MAX, Math.min(C.YAW_MAX, Math.atan2(-dx, dy)));
+});
+cv.addEventListener('pointerup', e => {
+  if (S.drag?.id !== e.pointerId) return;
+  S.drag = null;
+  if (S.power > 0.04) throwBall(); else S.power = 0;
+});
+cv.addEventListener('pointercancel', e => { if (S.drag?.id === e.pointerId) { S.drag = null; S.power = 0; } });
+addEventListener('keydown', e => {
+  if (!humanAiming()) return;
+  const k = e.key;
+  if (k === 'ArrowLeft') S.yaw -= 0.008;
+  else if (k === 'ArrowRight') S.yaw += 0.008;
+  else if (k === 'ArrowUp') S.power = Math.min(1, S.power + 0.02);
+  else if (k === 'ArrowDown') S.power = Math.max(0, S.power - 0.02);
+  else if (k === ' ') { if (S.power > 0) throwBall(); }
+  else if ('123'.includes(k)) setLoft(Object.keys(C.LOFT)[k - 1]);
+  else return;
+  e.preventDefault();
+});
+
+// ---------- 畫面更新 ----------
+function resize() {
+  renderer.setSize(innerWidth, innerHeight);
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+}
+addEventListener('resize', resize);
+resize();
+
+const camPos = new THREE.Vector3(0, 17, 27), camLook = new THREE.Vector3(0, 0, 0);
+const wantPos = new THREE.Vector3(), wantLook = new THREE.Vector3();
+function updateCamera(dt) {
+  const k = Math.max(1, 1.15 / camera.aspect);       // 直式螢幕拉遠
+  const topY = Math.max(45, 27 / camera.aspect);    // 俯瞰只需要讓場寬塞得下
+  if (S.phase === 'pick') { wantPos.set(0, topY, 2); wantLook.set(0, 0, 0.8); }
+  else if (S.phase === 'coin') { wantPos.set(0, 16 * k, 13 + 15 * k); wantLook.set(0, 0, 2.5); }
+  else if (S.view === 'top') { wantPos.set(0, topY, 2); wantLook.set(0, 0, 0.8); }
+  else if (S.view === 'follow' && S.phase === 'rolling' && S.focus) {
+    const b = S.focus, x = Math.max(-H, Math.min(H, b.x)), z = Math.max(-H, Math.min(H, b.z));
+    wantPos.set(x * 0.7, 9 * k, z + 11 * k); wantLook.set(x, 0, z - 1);
+  } else if (S.view === 'follow' && S.phase === 'wait') { wantPos.set(S.tgt.x * 0.7, 10 * k, S.tgt.z + 9 * k); wantLook.set(S.tgt.x, 0, S.tgt.z); }
+  else { wantPos.set(0, 16 * k, 13 + 15 * k); wantLook.set(0, 0, 2.5); }
+  const a = 1 - Math.exp(-4 * dt);
+  camPos.lerp(wantPos, a); camLook.lerp(wantLook, a);
+  camera.position.copy(camPos); camera.lookAt(camLook);
+}
+
+const axis = new THREE.Vector3();
+let prev = performance.now(), acc = 0;
+function frame(now) {
+  const dt = Math.min(0.1, (now - prev) / 1000);
+  prev = now;
+  if (S.flip) {
+    const f = S.flip;
+    f.t += dt;
+    const u = Math.min(1, f.t / f.dur);
+    coinSpin.rotation.x = f.to * (1 - (1 - u) ** 2);
+    coin.position.y = 4 + Math.sin(Math.PI * u) * 4;
+    if (u === 1) { S.flip = null; setTimeout(f.done, 350); }
+  }
+  if (S.rolls) {
+    const r = S.rolls;
+    r.t += dt;
+    const u = Math.min(1, r.t / r.dur), spin = (1 - u) ** 2 * Math.PI * 7;
+    r.items.forEach((d, side) => {
+      d.cube.quaternion.setFromAxisAngle(d.axis, spin).multiply(d.end);
+      dice[side].tilt.position.y = 3 + Math.sin(Math.PI * u) * 3.5;
+    });
+    if (u === 1) { S.rolls = null; setTimeout(r.done, 250); }
+  }
+  if (S.phase === 'rolling') {
+    acc += dt;
+    let hit = 0;
+    while (acc >= C.DT) { hit = Math.max(hit, C.step(S.balls)); acc -= C.DT; }
+    if (hit > 1) clack(hit);
+    S.balls.forEach((b, i) => {
+      const m = S.meshes[i], dx = b.x - m.position.x, dz = b.z - m.position.z, d = Math.hypot(dx, dz);
+      if (d > 1e-5) m.rotateOnWorldAxis(axis.set(dz / d, 0, -dx / d), d / C.R);
+      m.position.set(b.x, b.y, b.z);
+      if (b.out && !m.material.transparent) { m.material.transparent = true; m.material.opacity = 0.4; }
+    });
+    if (!C.moving(S.balls)) { acc = 0; afterThrow(); }
+  }
+  const aiming = S.phase === 'aim';
+  inHand.forEach((m, side) => { m.visible = aiming && S.turn === side; m.position.set(C.THROW.x, C.THROW.y, C.THROW.z); });
+  const showArc = aiming && S.power > 0;
+  arc.visible = landing.visible = showArc;
+  if (showArc) {                                     // 只預覽到第一落點，之後怎麼滾靠手感
+    const b = C.launch(S.turn, S.loft, S.power, S.yaw), pts = [];
+    for (let i = 0; i < 600 && (i === 0 || b.y > C.R); i++) {
+      pts.push(new THREE.Vector3(b.x, b.y, b.z));
+      C.step([b]);
+    }
+    pts.push(new THREE.Vector3(b.x, b.y, b.z));
+    arc.geometry.dispose();                          // 點數每次不同，沿用舊緩衝區會被截斷
+    arc.geometry = new THREE.BufferGeometry().setFromPoints(pts);
+    landing.position.set(b.x, 0.03, b.z);
+    landing.material.color.set(C.inBounds(b) ? 0xffffff : 0xff3b2f);
+  }
+  $('power').firstChild.style.width = (aiming ? S.power * 100 : 0) + '%';
+  fill.material.opacity = S.balls.some(b => !b.out && C.distTo(b, S.tgt) <= C.TARGET_R) ? 0.95 : 0.6;
+  updateCamera(dt);
+  renderer.render(scene, camera);
+}
+renderer.setAnimationLoop(frame);
+$('loading').classList.add('hidden');
+menu();
+</script>
+</body>
+</html>
