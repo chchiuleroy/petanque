@@ -24,6 +24,12 @@
   #power { height: 8px; background: #ffffff22; border-radius: 4px; overflow: hidden; margin: 8px 0 2px; }
   #power i { display: block; height: 100%; width: 0; background: linear-gradient(90deg, #7bd88f, #f4c542, #ff6b57); }
   #hint { font-size: 13px; opacity: .75; text-align: center; }
+  .side { top: 50%; transform: translateY(-50%); display: flex; flex-direction: column; gap: 6px; padding: 8px; }
+  .side button { padding: 8px 10px; white-space: nowrap; }
+  .sideTitle { font-size: 12px; opacity: .65; text-align: center; }
+  #viewSide { left: 8px; }
+  #loftSide { right: 8px; }
+  #bar.hidden ~ .hidden-with-bar { display: none; }
   #coin { bottom: 8px; left: 50%; transform: translateX(-50%); width: min(96vw, 460px); text-align: center; }
   #coin .row { margin-top: 8px; }
   #modal { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(94vw, 430px); max-height: 92vh; overflow: auto; }
@@ -46,17 +52,21 @@
   <div id="msg"></div>
 </div>
 <div id="bar" class="panel hidden">
-  <div class="row" id="lofts">
-    <button data-loft="roll" class="on">滾投</button>
-    <button data-loft="half">半高</button>
-    <button data-loft="high">高拋</button>
-    <span style="width:10px"></span>
-    <button data-view="follow" class="on">跟球</button>
-    <button data-view="aim">投擲位</button>
-    <button data-view="top">俯瞰</button>
-  </div>
   <div id="power"><i></i></div>
-  <div id="hint">按住畫面往下拉＝力道，左右偏＝方向（彈弓式），放開投出。拉回原點可取消。</div>
+  <div id="hint">按住畫面往下拉＝力道，左右偏＝方向（彈弓式），放開投出。拉回原點可取消。<br>左側換鏡頭，右側選拋球方式。</div>
+</div>
+<!-- 左手邊：鏡頭；右手邊：拋球方式。跟著 #bar 一起顯示／隱藏 -->
+<div id="viewSide" class="panel side hidden-with-bar">
+  <div class="sideTitle">鏡頭</div>
+  <button data-view="follow" class="on">跟球</button>
+  <button data-view="aim">投擲位</button>
+  <button data-view="top">俯瞰</button>
+</div>
+<div id="loftSide" class="panel side hidden-with-bar">
+  <div class="sideTitle">拋球</div>
+  <button data-loft="roll" class="on">滾投</button>
+  <button data-loft="half">半高</button>
+  <button data-loft="high">高拋</button>
 </div>
 <div id="coin" class="panel hidden">
   <div id="coinText"></div>
@@ -270,10 +280,6 @@ const lineMat = new THREE.MeshLambertMaterial({ color: 0xffffff });
 for (const s of [-1, 1]) {
   plane(2 * H + 0.24, 0.14, lineMat, 0.006, 0, s * H);
   plane(0.14, 2 * H + 0.24, lineMat, 0.006, s * H, 0);
-}
-for (const sx of [-1, 1]) for (const sz of [-1, 1]) {
-  const post = new THREE.Mesh(new THREE.CylinderGeometry(0.16, 0.16, 1.2, 12), new THREE.MeshLambertMaterial({ color: 0xd8493a }));
-  post.position.set(sx * H, 0.6, sz * H); post.castShadow = true; scene.add(post);
 }
 const outLabel = canvasTex(256, (g, s) => {
   g.fillStyle = '#ffffffb0'; g.font = 'bold 66px sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle';
