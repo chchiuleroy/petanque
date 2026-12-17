@@ -32,6 +32,7 @@
   #bar.hidden ~ .hidden-with-bar { display: none; }
   #coin { bottom: 8px; left: 50%; transform: translateX(-50%); width: min(96vw, 460px); text-align: center; }
   #coin .row { margin-top: 8px; }
+  #coin.mid { top: 50%; bottom: auto; transform: translate(-50%, -50%); }   /* 要按按鈕時放正中間；銅板／骰子動畫時留在下方，不擋畫面 */
   #modal { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(94vw, 430px); max-height: 92vh; overflow: auto; }
   #zoneModal { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(92vw, 340px); max-height: 94vh; overflow: auto; text-align: center; z-index: 5;
     box-shadow: 0 0 0 100vmax #0006; }
@@ -421,9 +422,10 @@ const say = html => { $('msg').innerHTML = html; };
 function ask(html, options) {          // 顯示按鈕，回傳被按的索引
   return new Promise(resolve => {
     $('coinText').innerHTML = html;
+    $('coin').classList.add('mid');
     $('coinBtns').replaceChildren(...options.map((label, i) => {
       const b = document.createElement('button');
-      b.textContent = label; b.onclick = () => { $('coinBtns').replaceChildren(); resolve(i); };
+      b.textContent = label; b.onclick = () => { $('coin').classList.remove('mid'); $('coinBtns').replaceChildren(); resolve(i); };
       return b;
     }));
   });
