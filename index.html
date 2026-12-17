@@ -33,6 +33,11 @@
   #coin { bottom: 8px; left: 50%; transform: translateX(-50%); width: min(96vw, 460px); text-align: center; }
   #coin .row { margin-top: 8px; }
   #modal { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(94vw, 430px); max-height: 92vh; overflow: auto; }
+  #zoneModal { top: 50%; left: 50%; transform: translate(-50%, -50%); width: min(92vw, 340px); max-height: 94vh; overflow: auto; text-align: center; z-index: 5;
+    box-shadow: 0 0 0 100vmax #0006; }
+  #zoneModal h3 { margin: 2px 0 10px; }
+  #zoneGrid { display: grid; grid-template-columns: repeat(5, 1fr); gap: 6px; }
+  #zoneGrid button { padding: 12px 0; font-weight: 700; }
   #modal h2 { margin: 2px 0 8px; text-align: center; }
   #modal ul { padding-left: 20px; margin: 8px 0; }
   #modal .row { margin-top: 10px; }
@@ -73,6 +78,7 @@
   <div class="row" id="coinBtns"></div>
 </div>
 <div id="modal" class="panel hidden"></div>
+<div id="zoneModal" class="panel hidden"></div>
 
 <script id="core">
 // 純物理與規則（不碰畫面），test.js 直接抽這一段在 node 裡跑
@@ -389,7 +395,7 @@ const rollDie = () => {                               // 捨去法，1～6 機�
 // ---------- 狀態 ----------
 const S = { phase: 'menu', vsCpu: true, level: 'normal', points: [0, 0], round: 0, balls: [], meshes: [], left: [3, 3],
             turn: 0, last: 1, tgt: { x: 0, z: 0 }, loft: 'roll', view: 'follow', yaw: 0, power: 0, drag: null, focus: null, flip: null,
-            rolls: null, pickZone: null };
+            rolls: null };
 window.__pq = S;
 const isCpu = side => S.vsCpu && side === 1;
 const who = side => isCpu(side) ? '電腦' : S.vsCpu ? '你' : ['紅方', '藍方'][side];
@@ -438,12 +444,17 @@ function throwDice(values) {
     }) };
   });
 }
-function chooseZone(html) {             // 人選區：直接點場地，或按隨機
+function chooseZone(html) {             // 人選區：跳出視窗，點 1～25 號或按隨機
   return new Promise(resolve => {
-    const finish = i => { S.pickZone = null; $('coinBtns').replaceChildren(); resolve(i); };
+    const m = $('zoneModal');
     S.phase = 'pick';
-    S.pickZone = finish;
-    ask(html, ['隨機一區']).then(() => finish(Math.floor(Math.random() * C.GRID * C.GRID)));
+    $('coin').classList.add('hidden');
+    const cells = Array.from({ length: C.GRID * C.GRID }, (_, i) => `<button data-zone="${i}">${i + 1}</button>`).join('');
+    m.innerHTML = `<h3>${html}</h3><div id="zoneGrid">${cells}</div><div class="row"><button id="zoneRand">隨機一區</button></div>`;
+    m.classList.remove('hidden');
+    const finish = i => { m.classList.add('hidden'); $('coin').classList.remove('hidden'); resolve(i); };
+    m.querySelectorAll('[data-zone]').forEach(b => b.onclick = () => finish(+b.dataset.zone));
+    $('zoneRand').onclick = () => finish(Math.floor(Math.random() * C.GRID * C.GRID));
   });
 }
 
@@ -481,10 +492,8 @@ async function setupPhase() {
   say(`本局骰子<b>${MODE_NAMES[m]}</b>`);
   let winner = null;
   while (winner === null) {
-    if (!auto && !S.vsCpu) await ask(`${MODE_NAMES[m]}！兩方一起擲骰子`, ['擲骰子']);
-    else if (!auto) await ask(`${MODE_NAMES[m]}！`, ['擲骰子']);
-    const values = [rollDie(), rollDie()];
-    $('coinText').innerHTML = '擲骰中…';
+    const values = [rollDie(), rollDie()];             // 選完大小直接擲，不再按鈕
+    $('coinText').innerHTML = `${MODE_NAMES[m]}！擲骰中…`;
     await throwDice(values);
     winner = C.diceWinner(values[0], values[1], MODES[m]);
     $('coinText').innerHTML = `<span class="red">${values[0]}</span> 比 <span class="blue">${values[1]}</span>：`
@@ -494,7 +503,7 @@ async function setupPhase() {
   hideDice();
 
   let zone = Math.floor(Math.random() * C.GRID * C.GRID);
-  if (!auto && !isCpu(winner)) zone = await chooseZone(`${tag(winner)} 贏了！<b>點場上任一區</b>放靶位（1～25）`);
+  if (!auto && !isCpu(winner)) zone = await chooseZone(`${tag(winner)} 贏了！選一區放靶位`);
   else {
     S.phase = 'pick';
     $('coinText').innerHTML = `${tag(winner)} 把靶位放在第 <b>${zone + 1}</b> 區`;
@@ -620,20 +629,12 @@ document.querySelectorAll('[data-view]').forEach(b => b.onclick = () => {
   document.querySelectorAll('[data-view]').forEach(x => x.classList.toggle('on', x === b));
 });
 const cv = renderer.domElement;
-const raycaster = new THREE.Raycaster(), ndc = new THREE.Vector2(), ground = new THREE.Plane(new THREE.Vector3(0, 1, 0), 0), hitPoint = new THREE.Vector3();
-function zoneUnder(e) {
-  ndc.set(e.clientX / innerWidth * 2 - 1, -(e.clientY / innerHeight) * 2 + 1);
-  raycaster.setFromCamera(ndc, camera);
-  return raycaster.ray.intersectPlane(ground, hitPoint) ? C.cellAt(hitPoint.x, hitPoint.z) : null;
-}
 cv.addEventListener('pointerdown', e => {
-  if (S.pickZone) { const i = zoneUnder(e); if (i !== null) S.pickZone(i); return; }
   if (!humanAiming() || S.drag) return;           // 只認第一根手指
   S.drag = { id: e.pointerId, x: e.clientX, y: e.clientY };
   cv.setPointerCapture(e.pointerId);
 });
 cv.addEventListener('pointermove', e => {
-  if (S.pickZone) { showCell(zoneUnder(e)); return; }
   if (S.drag?.id !== e.pointerId || !humanAiming()) return;
   const dx = e.clientX - S.drag.x, dy = e.clientY - S.drag.y;
   S.power = dy > 0 ? Math.min(1, Math.hypot(dx, dy) / Math.min(innerHeight * 0.3, 260)) : 0;
